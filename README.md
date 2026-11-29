@@ -2,6 +2,12 @@
 
 **Give an AI agent a key it can use, and never one it can read.**
 
+[**Source**](https://github.com/codeiscool772/asid) · [**Landing page**](https://asid-site.vercel.app) · [**Docs**](https://asid-site.vercel.app/docs.html) — Linux, `bash` + polkit, no daemon.
+
+The landing page is also in this repo as [`index.html`](index.html) (single file, no build step);
+the hosted copy at the link above adds `docs.html` (this README rendered) and the published
+checksums.
+
 ASID is a small Linux tool for the awkward case where a coding agent needs a real credential —
 an API key, a token, a database password — but must never *see* it, because everything the agent
 reads, prints or pastes is sent to a model provider and written to a transcript you cannot take
@@ -189,7 +195,7 @@ Logs never contain values: `journalctl -t asid` shows `store name=… len=… ui
 ## What is in this folder
 
 ```
-asid/
+.                   this repo (the same tree the asid.tar.gz bundle unpacks to)
   install.sh          the whole install: agentroot if needed, then ASID, then the self-test
   bin/asid            the user-side CLI
   lib/store           root side: write one value from stdin (never argv, never stdout)
@@ -199,7 +205,9 @@ asid/
   agentroot/          vendored unchanged: the approval channel (polkit action, /w wrapper,
                       sudoers allowlist, agentroot command). Its own comments name the
                       original path it was written in.
-  index.html          the landing page (open it in a browser, no build step)
+  index.html          the landing page (open it in a browser, no build step; hosted at
+                      https://asid-site.vercel.app)
+  .gitignore          bytecode and OS noise, nothing else
 ```
 
 Installed afterwards: `/usr/local/bin/asid`, `/usr/local/lib/asid/{store,run,rm,render.py}`,
