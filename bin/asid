@@ -1,0 +1,211 @@
+#!/bin/bash
+# asid — Agentic Secure Information Delivery (user side).
+#
+# The problem this solves: an agent must *use* an API key but never *see* it.
+# Agents run as the same uid as the user, so any file the user can read, every
+# session can read. So the value lives root-only, and the file the agent reads
+# is a stub with an empty value and a <REDACTED — reason> comment.
+#
+# See ~/Desktop/asid/README.md for the design and the proof.
+set -u
+
+STORE=/var/lib/asid
+SEC=$STORE/secrets
+META=$STORE/meta
+LIB=${ASID_LIB:-/usr/local/lib/asid}
+PKEXEC=${PKEXEC:-/usr/bin/pkexec}
+APPROVER=${ASID_APPROVER:-/w}          # agentroot's approval wrapper
+AGENTROOT=${ASID_AGENTROOT:-/usr/local/bin/agentroot}
+
+die() { printf 'asid: %s\n' "$*" >&2; exit 1; }
+
+usage() {
+  cat >&2 <<'EOF'
+asid — give an agent a secret it can use but never read
+
+  asid set NAME --var VAR --target PATH [--desc TEXT] [--why TEXT]
+        Paste the value into a hidden dialog. It is written root-only and never
+        printed. VAR is the name inside the file, PATH the file to overlay.
+
+  asid ls                      stored keys: name, var, target, last change
+  asid why NAME                the description, for an agent to quote
+  asid use --why "..." NAME [-- CMD...]
+        One password dialog (reason first), then CMD runs with the real value
+        overlaid into a private mount namespace. No command = your shell.
+  asid rm NAME                 delete a stored value
+  asid check                   self-test (no approval needed)
+
+The file on disk is never secret. What goes in it:
+
+  # <REDACTED — OpenAI API key for billing. Reason: only the app needs it at
+  #  runtime; reading or editing code never requires it.>
+  OPENAI_API_KEY=
+
+Note: every `asid use` is a fresh human approval. That is the design — the human
+is the gate, not the code.
+EOF
+  exit 2
+}
+
+need_store() { [ -d "$META" ] || die "no store at $STORE — install it first: agentroot ask --why 'install ASID' --shell '~/Desktop/asid/install.sh'"; }
+
+# ---------------------------------------------------------------- set
+cmd_set() {
+  local name=${1:-} ; [ -n "$name" ] || usage ; shift
+  local var='' target='' desc='' why=''
+  while [ $# -gt 0 ]; do
+    case $1 in
+      --var)     [ $# -ge 2 ] || die "--var needs a value";    var=$2;     shift 2 ;;
+      --target)  [ $# -ge 2 ] || die "--target needs a value"; target=$2;  shift 2 ;;
+      --desc)    [ $# -ge 2 ] || die "--desc needs a value";   desc=$2;    shift 2 ;;
+      --why)     [ $# -ge 2 ] || die "--why needs a value";    why=$2;     shift 2 ;;
+      -h|--help) usage ;;
+      *) die "unknown option: $1 (try --var / --target / --desc / --why)" ;;
+    esac
+  done
+
+  case $name in ''|*[!A-Za-z0-9._-]*) die "NAME may only contain letters, digits, dot, dash and underscore";; esac
+  [ -n "$var" ] || die "--var VAR is required: the variable name inside the file, e.g. OPENAI_API_KEY"
+  case $var in [!A-Za-z_]*|*[!A-Za-z0-9_]*) die "--var must be a shell-style name, e.g. OPENAI_API_KEY";; esac
+  [ -n "$target" ] || die "--target PATH is required: the file to overlay, e.g. ./.env"
+  case $target in /*) ;; *) target=$PWD/$target ;; esac
+  [ -f "$target" ] || die "no such file: $target"
+
+  if ! grep -qE "^[[:space:]]*(export[[:space:]]+)?${var}[[:space:]]*=" "$target"; then
+    printf 'asid: note: %s has no %s= line; the rendered value will be appended\n' "$target" "$var" >&2
+  fi
+
+  command -v zenity >/dev/null 2>&1 || die "zenity is required for the hidden paste prompt (this machine has no kdialog)"
+
+  # The value must never touch stdout/stderr or a user-writable file: the agent
+  # captures both. So it is captured by this process and piped on stdin to the
+  # root-side writer (pkexec preserves stdin - measured).
+  local v1 v2
+  v1=$(zenity --entry --hide-text \
+        --title="ASID — store $name" \
+        --text="Paste the value for $var ($target). It is written root-only and no agent will ever see it." 2>/dev/null) \
+    || die "cancelled — nothing stored"
+  [ -n "$v1" ] || die "empty value — nothing stored"
+  v2=$(zenity --entry --hide-text \
+        --title="ASID — confirm $name" \
+        --text="Type the same value again." 2>/dev/null) \
+    || die "cancelled — nothing stored"
+  [ "$v1" = "$v2" ] || die "the two values do not match — nothing stored"
+
+  [ -n "$why" ] || why="Store the value for \"$name\" in the root-only ASID store. What you paste is written as root and never shown to any agent; using it later needs its own approval."
+
+  printf '%s' "$v1" | "$PKEXEC" "$APPROVER" "$why" "$LIB/store" "$name" "$var" "$target" "$desc"
+}
+
+# ---------------------------------------------------------------- ls / why
+cmd_ls() {
+  need_store
+  shopt -s nullglob
+  local f found=0
+  for f in "$META"/*.json; do
+    if [ $found -eq 0 ]; then
+      printf '%-18s %-20s %-34s %s\n' NAME VAR TARGET CHANGED
+      found=1
+    fi
+    python3 - "$f" <<'PY' || echo "  (unreadable metadata: $f)" >&2
+import json, sys
+try:
+    d = json.load(open(sys.argv[1]))
+except Exception:
+    raise SystemExit(1)
+print("%-18s %-20s %-34s %s" % (d.get("name","?"), d.get("var","?"),
+      d.get("target","?"), d.get("updated_human","?")))
+PY
+  done
+  [ $found -eq 1 ] || printf 'no secrets stored yet\n'
+}
+
+cmd_why() {
+  local name=${1:-} ; [ -n "$name" ] || usage ; need_store
+  local meta=$META/$name.json
+  [ -r "$meta" ] || die "no such key: $name (asid ls)"
+  python3 - "$meta" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+print("name : %s" % d.get("name"))
+print("var  : %s" % d.get("var"))
+print("file : %s" % d.get("target"))
+print("since: %s" % d.get("updated_human"))
+print()
+print(d.get("description") or "(no description stored)")
+PY
+}
+
+# ---------------------------------------------------------------- use
+cmd_use() {
+  local why='' name=''
+  while [ $# -gt 0 ]; do
+    case $1 in
+      --why) [ $# -ge 2 ] || die "--why needs a value"; why=$2; shift 2 ;;
+      -h|--help) usage ;;
+      --) shift; break ;;
+      *) break ;;
+    esac
+  done
+  name=${1:-} ; [ -n "$name" ] || usage ; shift
+  [ "${1:-}" = "--" ] && shift
+  [ -n "$why" ] || die "--why is required: 1-2 plain sentences on why this secret has to be unlocked now"
+  [ -r "$META/$name.json" ] || die "no such key: $name (asid ls)"
+
+  local prog
+  if [ $# -gt 0 ]; then
+    prog=$(command -v -- "$1" 2>/dev/null) || die "not found: $1"
+    shift
+    exec "$AGENTROOT" ask --why "$why" "$LIB/run" "$name" -- "$prog" "$@"
+  fi
+  exec "$AGENTROOT" ask --why "$why" "$LIB/run" "$name" -- /usr/bin/bash -c 'exec "${SHELL:-/bin/bash}"'
+}
+
+# ---------------------------------------------------------------- rm
+cmd_rm() {
+  local name=${1:-} ; [ -n "$name" ] || usage ; need_store
+  [ -r "$META/$name.json" ] || die "no such key: $name"
+  exec "$AGENTROOT" ask --why "Delete the stored secret \"$name\" for good. Anything that used it stops working immediately; this cannot be undone." "$LIB/rm" "$name"
+}
+
+# ---------------------------------------------------------------- check
+cmd_check() {
+  local fail=0
+  ok()   { printf '  %-46s PASS\n' "$1"; }
+  bad()  { printf '  %-46s FAIL\n' "$1"; fail=$((fail+1)); }
+  printf 'asid self-test\n'
+  [ -d "$STORE" ] && ok "store directory exists" || bad "store directory exists"
+  [ "$(stat -c %a "$STORE" 2>/dev/null)" = 755 ] && ok "store is listable (0755)" || bad "store is listable (0755)"
+  [ "$(stat -c '%a %U' "$SEC" 2>/dev/null)" = "700 root" ] && ok "secrets dir is root-only (0700)" || bad "secrets dir is root-only (0700)"
+  [ -x "$LIB/run" ] && ok "root-side runner installed" || bad "root-side runner installed"
+  [ -x "$LIB/store" ] && ok "root-side writer installed" || bad "root-side writer installed"
+  [ "$(stat -c %U "$LIB/run" 2>/dev/null)" = root ] && ok "runner is root-owned" || bad "runner is root-owned"
+  [ -L "$APPROVER" ] && ok "approval channel $APPROVER" || bad "approval channel $APPROVER"
+  [ -x "$AGENTROOT" ] && ok "agentroot present (approval + reason rules)" || bad "agentroot present"
+  if [ -d "$SEC" ]; then
+    # as this user, the secret files must be unreadable
+    local readable=0 f
+    for f in "$SEC"/*; do [ -e "$f" ] || continue; [ -r "$f" ] && readable=1; done
+    [ $readable -eq 0 ] && ok "stored values unreadable by $(id -un)" || bad "stored values unreadable by $(id -un)"
+  fi
+  local n=0
+  shopt -s nullglob
+  for f in "$META"/*.json; do n=$((n+1)); done
+  printf '  %-46s %s\n' "keys stored" "$n"
+  [ $fail -eq 0 ] && { printf '\nall checks passed\n'; return 0; }
+  printf '\n%d check(s) failed\n' "$fail"; return 1
+}
+
+# ---------------------------------------------------------------- dispatch
+[ $# -gt 0 ] || usage
+sub=$1; shift
+case $sub in
+  set)   cmd_set "$@" ;;
+  ls|list) cmd_ls ;;
+  why)   cmd_why "$@" ;;
+  use|run) cmd_use "$@" ;;
+  rm|del) cmd_rm "$@" ;;
+  check) cmd_check ;;
+  -h|--help|help) usage ;;
+  *) die "unknown command: $sub (try: asid --help)" ;;
+esac

@@ -1,0 +1,238 @@
+#!/usr/bin/env bash
+# agentroot - the only privileged channel on this box.
+#
+# WHY: agents here run as the user and sometimes need root, but an agent's
+# terminal output, its instruction files and its chat transcript all leave this
+# machine for a model provider. A password near any of them is a leak that
+# cannot be taken back. This tool removes the password from the agent path:
+#
+#   agentroot run CMD...   sudo -n against a short NOPASSWD allowlist. There is
+#                          no secret involved, so there is nothing to leak.
+#   agentroot ask CMD...   pkexec: polkit puts a dialog on the HUMAN's desktop
+#                          naming the exact command. The human decides and types
+#                          their password into Qt; it never returns to the
+#                          caller and never reaches the agent's output.
+#
+# There is no password file, no askpass helper, no keyring lookup and no stored
+# secret anywhere in this design. If a password is ever required, the answer is
+# "no", not "prompt".
+
+set -uo pipefail
+
+SUDO=/usr/bin/sudo
+PKEXEC=/usr/bin/pkexec
+ASK=/usr/local/lib/agentroot/ask
+ASKPROG=/w   # symlink to $ASK, short so the dialog opens with the reason
+POLICY=/usr/local/share/agent-root/policy
+LIVE=/etc/sudoers.d/90-agentroot
+
+# If anything in this process tree ever tries to authenticate, fail instead of
+# popping a helper: a script-driven askpass is exactly the leak this stops.
+export SUDO_ASKPASS=/bin/false
+
+die() { printf 'agentroot: %s\n' "$*" >&2; exit 1; }
+
+usage() {
+  cat <<'EOF'
+agentroot - root for agents, without a password
+
+  agentroot list             what is allowed with no password at all
+  agentroot run CMD [ARG]... run an allowlisted command as root (never prompts)
+  agentroot ask --why "1-2 plain sentences" CMD [ARG]...
+                             run any command as root: your reason pops up on the
+                             human's desktop and they approve the exact command
+                             in a polkit dialog. --why is REQUIRED
+  agentroot ask --why "..." --shell STR
+                             same, for a whole shell line
+  agentroot check            self-test the install (allow, deny, no-ALL)
+
+Rules for agents
+  * Never ask for, type, echo or accept a sudo password. Anything you print and
+    anything the user types into this chat is sent to a model provider. There is
+    nothing to hand over: `run` needs no password, `ask` puts the dialog on the
+    human's screen and they type it there.
+  * If neither works - no human at the screen, command not allowlisted - say
+    what you need and stop. Do not look for another way in.
+  * `run` never prompts. If it says a password is required, the command is not
+    allowlisted; that is the intended answer, not a bug to work around.
+EOF
+}
+
+cmd_list() {
+  printf 'live policy : %s  (root-owned; changed only by ~/Desktop/agent-root/install.sh)\n' "$LIVE"
+  printf 'source      : ~/Desktop/agent-root/sudoers.d/90-agentroot\n\n'
+  if [ ! -r "$POLICY" ]; then
+    printf 'NOT INSTALLED: %s is missing.\n' "$POLICY" >&2
+    printf 'Install it once, in your own terminal, with your own password:\n' >&2
+    printf '    sudo ~/Desktop/agent-root/install.sh\n' >&2
+    return 1
+  fi
+  grep -vE '^[[:space:]]*(#|$)' "$POLICY"
+  cat <<'EOF'
+
+Everything above runs as root with NO password. Everything else needs a human:
+    agentroot ask CMD [ARG]...
+EOF
+}
+
+cmd_run() {
+  [ $# -gt 0 ] || die "usage: agentroot run CMD [ARG]..."
+  local out rc
+  # -n is the whole point: a password prompt is turned into a hard failure.
+  out=$("$SUDO" -n -- "$@" 2>&1)
+  rc=$?
+  [ -n "$out" ] && printf '%s\n' "$out"
+  if [ $rc -ne 0 ] && printf '%s' "$out" | grep -qi 'password is required'; then
+    cat >&2 <<EOF
+
+agentroot: "$*" is not on the password-less allowlist.
+    see what is : agentroot list
+    ask a human : agentroot ask --why "<plain-words reason>" $*
+Never ask for a password and never paste one into a chat.
+EOF
+  fi
+  return $rc
+}
+
+cmd_ask() {
+  local why="" shell=0
+
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --why)   [ $# -ge 2 ] || die "--why needs a sentence"
+               why=$2; shift 2 || shift ;;
+      --why=*) why=${1#--why=}; shift ;;
+      --shell) shell=1; shift ;;
+      --)      shift; break ;;
+      *)       break ;;
+    esac
+  done
+
+  # Angle brackets are stripped: the reason is rendered in a Qt dialog that may
+  # interpret rich text, and an agent must not be able to style its own prompt.
+  why=${why//</(}
+  why=${why//>/)}
+  why=${why//$'\n'/ }
+  if [ ${#why} -gt 400 ]; then
+    die "--why is ${#why} characters; keep it to 1-2 sentences (400 max)."
+  fi
+
+  # The reason is mandatory: a human cannot judge "needs root" from a bare
+  # command line, and an optional flag is a flag nobody fills in.
+  if [ -z "$why" ] || [ ${#why} -lt 15 ]; then
+    cat >&2 <<'EOF'
+agentroot: --why is required, and it must be a real sentence.
+
+A human has to read your reason while the password dialog is on screen and
+decide whether to hand out root. Write 1-2 sentences in plain words: what you
+will change, and what goes wrong if it is not done. No jargon, no "needed for
+the task", and do not just name the tool - they can already see the command.
+
+  good: --why "The package cache holds 4.6 GB of old installers; clearing it
+               frees disk space and leaves everything installed untouched."
+  bad:  --why "need root"   --why "to run pacman"   --why "required"
+
+  agentroot ask --why "..." CMD [ARG]...
+  agentroot ask --why "..." --shell 'command line'
+EOF
+    exit 2
+  fi
+
+  [ -x "$ASK" ] || die "$ASK is missing - install it: sudo ~/Desktop/agent-root/install.sh"
+
+  local cmdline prog
+  if [ "$shell" -eq 1 ]; then
+    [ $# -gt 0 ] || die "agentroot ask --shell needs a command line"
+    cmdline="sh -c $*"
+    announce "$why" "$cmdline"
+    exec "$PKEXEC" "$ASKPROG" "$why" /usr/bin/bash -c "$*"
+  fi
+
+  [ $# -gt 0 ] || die "nothing to run: agentroot ask --why \"...\" CMD [ARG]..."
+  # pkexec needs a real path, not a PATH lookup.
+  prog=$(command -v -- "$1" 2>/dev/null) || die "not found: $1"
+  shift
+  cmdline="$prog $*"
+  announce "$why" "$cmdline"
+  # The reason goes into the dialog, because the polkit action's message is
+  # $(command_line) and this wrapper carries the reason in its argv - first,
+  # through the two-character /w symlink, so the reason is the opening words.
+  exec "$PKEXEC" "$ASKPROG" "$why" "$prog" "$@"
+}
+
+announce() {
+  printf 'agentroot: root approval requested\n' >&2
+  printf '   why  : %s\n' "$1" >&2
+  printf '   cmd  : %s\n' "$2" >&2
+  printf 'agentroot: the password dialog opens with that reason - approve or cancel.\n' >&2
+}
+
+cmd_check() {
+  local fails=0
+  ok()   { printf '  %-46s %s\n' "$1" "$2"; }
+  pass() { ok "$1" "PASS"; }
+  fail() { ok "$1" "FAIL"; fails=$((fails + 1)); }
+
+  printf 'agentroot self-test\n'
+
+  [ -x "$SUDO" ] && pass "sudo present" || fail "sudo present"
+  [ -x "$PKEXEC" ] && pass "pkexec present (human-approval path)" || fail "pkexec present"
+
+  [ -r "$POLICY" ] && pass "policy installed" || fail "policy installed ($POLICY)"
+
+  # The live policy is root-owned and unreadable, so test it by behaviour.
+  if "$SUDO" -n /usr/bin/ss -ltnp >/dev/null 2>&1; then
+    pass "allowlisted command runs with no password"
+  else
+    fail "allowlisted command runs with no password"
+    printf '        (is /etc/sudoers.d read after the %s ALL line? re-run install.sh)\n' wheel
+  fi
+
+  if "$SUDO" -n /usr/bin/id -u >/dev/null 2>&1; then
+    fail "arbitrary root is still denied"
+  else
+    pass "arbitrary root is still denied"
+  fi
+
+  if "$SUDO" -n /usr/bin/bash -c true >/dev/null 2>&1; then
+    fail "no root shell granted"
+  else
+    pass "no root shell granted"
+  fi
+
+  # The reason only reaches the dialog through this action; without it pkexec
+  # falls back to its own message, which elides the command line.
+  if [ -n "$(pkaction --action-id org.freebuff.agentroot.ask 2>/dev/null)" ]; then
+    pass "polkit action registered (reason shows in dialog)"
+  else
+    fail "polkit action registered (reason shows in dialog)"
+  fi
+  [ -x "$ASK" ] && pass "approval wrapper installed" || fail "approval wrapper installed"
+  [ -L "$ASKPROG" ] && pass "short approval path $ASKPROG" || fail "short approval path $ASKPROG"
+
+  # A user-writable agentroot would be a footgun; the installer makes it root's.
+  if [ -f /usr/local/bin/agentroot ]; then
+    case "$(stat -c '%U %a' /usr/local/bin/agentroot 2>/dev/null)" in
+      'root 755') pass "agentroot is root-owned and not user-writable" ;;
+      *)          fail "agentroot is root-owned and not user-writable" ;;
+    esac
+  else
+    fail "agentroot installed in /usr/local/bin"
+  fi
+
+  if [ "$fails" -eq 0 ]; then
+    printf '\nall checks passed\n'
+    return 0
+  fi
+  printf '\n%d check(s) failed\n' "$fails"
+  return 1
+}
+
+case "${1:-}" in
+  list|ls)      shift; cmd_list "$@" ;;
+  run)          shift; cmd_run "$@" ;;
+  ask)          shift; cmd_ask "$@" ;;
+  check|selftest) shift; cmd_check "$@" ;;
+  -h|--help|help|'') usage ;;
+  *) usage; exit 2 ;;
+esac

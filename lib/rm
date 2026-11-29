@@ -1,0 +1,14 @@
+#!/bin/bash
+# asid-rm — root side. Forgets one secret and its metadata.
+set -u
+[ "$(id -u)" -eq 0 ] || { echo "asid-rm: must run as root" >&2; exit 1; }
+STORE=/var/lib/asid
+name=${1:-}
+case $name in ''|*[!A-Za-z0-9._-]*) echo "asid-rm: bad name: '$name'" >&2; exit 1;; esac
+if [ ! -e "$STORE/secrets/$name" ] && [ ! -e "$STORE/meta/$name.json" ]; then
+  echo "asid-rm: no such key: $name" >&2
+  exit 1
+fi
+rm -f -- "$STORE/secrets/$name" "$STORE/meta/$name.json"
+logger -t asid -p auth.notice "remove name=$name uid=${PKEXEC_UID:-?}" 2>/dev/null || true
+echo "asid: removed $name"

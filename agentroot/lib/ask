@@ -1,0 +1,46 @@
+#!/usr/bin/env bash
+# /usr/local/lib/agentroot/ask - the program the password dialog asks about.
+#
+# pkexec runs this as root once the human approves, and its ENTIRE command line
+# is what the dialog printed: the polkit action org.freebuff.agentroot.ask sets
+# its message to $(command_line). That is the only reason this wrapper exists -
+# pkexec's default action elides the command line to 38+" ... "+37 chars, which
+# would cut the agent's reason out of the middle of the dialog.
+#
+# So the command line reads as the reason first, in plain words, then what will
+# run - and nothing else. It is invoked through a two-character symlink (/w) so
+# the reason is not buried behind a path:
+#
+#   /w The package cache holds 4.6 GB of old installers; clearing it frees disk
+#      space and leaves everything installed untouched. /usr/bin/paccache -rk2
+#
+# This wrapper grants nothing by itself. It cannot be run to any useful effect
+# without polkit having already authorized this exact invocation, and it refuses
+# to run unless it is already root. Every call is logged to the journal with its
+# reason, because "what did an agent do as root, and why" is worth keeping.
+set -uo pipefail
+
+[ "$(id -u)" -eq 0 ] || { echo "ask: run this through 'agentroot ask' (needs pkexec)" >&2; exit 1; }
+
+usage() {
+  cat >&2 <<'EOF'
+usage: ask "why a human should approve" CMD [ARG]...
+       installed at /usr/local/lib/agentroot/ask; call it via `agentroot ask`
+       argv is deliberately shaped like that because the password dialog's
+       message is $(command_line): reason first, command after, no flags.
+EOF
+  exit 2
+}
+
+[ $# -ge 2 ] || usage
+why=$1
+[ -n "$why" ] || usage
+shift
+[ $# -gt 0 ] || usage
+
+if command -v logger >/dev/null 2>&1; then
+  logger -t agentroot -p auth.notice "uid=${PKEXEC_UID:-?} why=\"$why\" cmd=\"$*\""
+fi
+
+printf 'agentroot: approved.\nagentroot: why: %s\nagentroot: running: %s\n' "$why" "$*" >&2
+exec "$@"

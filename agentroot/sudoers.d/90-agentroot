@@ -1,0 +1,61 @@
+# /etc/sudoers.d/90-agentroot - root for agents, with no password in the loop.
+#
+# Installed by ~/Desktop/agent-root/install.sh. Do not edit in place: edit the
+# source file in ~/Desktop/agent-root/sudoers.d/ and re-run the installer, which
+# syntax-checks the whole sudoers tree and rolls back if it is broken.
+#
+# WHY THIS FILE EXISTS
+#   Agents on this box run as the user below and sometimes need root. They must
+#   never be handed a password, because an agent's terminal output, its
+#   instruction files and its chat transcript all leave this machine for a model
+#   provider - a password anywhere near them is a leak with a permanent record.
+#   So the password is removed from the agent path entirely instead of being
+#   "protected": a short list of commands that cannot be turned into arbitrary
+#   root is granted NOPASSWD (nothing to steal, nothing to type), and everything
+#   else goes through `agentroot ask`, which raises a polkit dialog that the
+#   HUMAN approves. The password is typed into that dialog by the human and
+#   never comes back to the caller.
+#
+# TO ADD AN ENTRY it must satisfy ALL THREE, or it does not get an entry:
+#   1. the binary cannot execute another program, load a plugin, source a file,
+#      or write outside its own cache/journal directory - otherwise it is a
+#      root shell with extra steps;
+#   2. arguments are literal. A wildcard is a last resort: `*` in sudoers also
+#      matches whitespace, so `cmd verb *` silently accepts extra arguments,
+#      and `systemctl start /home/you/evil.service` loads a unit file you can
+#      write. Never wildcard a path, a unit name or a filename;
+#   3. it cannot change a permission, an owner, a mount, or a unit/plugin file.
+#   Anything that fails: use the `agentroot ask` path, do not add a line here.
+#
+# NOT GRANTED ON PURPOSE - each of these is equivalent to full root:
+#   pacman / paru / yay (install hooks and scripts run as root), any shell,
+#   interpreter or editor, chown, chmod, chattr, setfacl, mount, umount,
+#   tee/cp/mv/sed/ln into /etc, systemctl edit|link|mask, docker/podman,
+#   modprobe, usermod/passwd/visudo, and anything else under /etc.
+#
+# Nothing here stores, reads or asks for a password. There is no secret in this
+# file, no askpass helper and no credential cache used by agents.
+
+# The account agents run as. install.sh rewrites this line for the real user.
+User_Alias AGENTROOT = yumyum96
+
+# --- read-only diagnostics -------------------------------------------------
+# Root only because the files they read are root-owned. They cannot write,
+# exec or change anything.
+AGENTROOT ALL=(root) NOPASSWD: /usr/bin/ss -ltnp
+AGENTROOT ALL=(root) NOPASSWD: /usr/bin/ss -ltnup
+AGENTROOT ALL=(root) NOPASSWD: /usr/bin/nft list ruleset
+AGENTROOT ALL=(root) NOPASSWD: /usr/bin/ufw status
+AGENTROOT ALL=(root) NOPASSWD: /usr/bin/ufw status verbose
+AGENTROOT ALL=(root) NOPASSWD: /usr/bin/ufw status numbered
+
+# --- reclaim disk and journal ----------------------------------------------
+# Fixed argument sets on purpose: paccache takes -c <dir> and journalctl takes
+# --root=<dir>, so a free-form path argument would let an agent delete journals
+# or cached packages anywhere. Keep these exact.
+AGENTROOT ALL=(root) NOPASSWD: /usr/bin/paccache -r
+AGENTROOT ALL=(root) NOPASSWD: /usr/bin/paccache -rk1
+AGENTROOT ALL=(root) NOPASSWD: /usr/bin/paccache -rk2
+AGENTROOT ALL=(root) NOPASSWD: /usr/bin/journalctl --vacuum-size=200M
+AGENTROOT ALL=(root) NOPASSWD: /usr/bin/journalctl --vacuum-size=500M
+AGENTROOT ALL=(root) NOPASSWD: /usr/bin/journalctl --vacuum-time=30d

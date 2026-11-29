@@ -1,0 +1,48 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC
+ "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
+ "https://www.freedesktop.org/standards/PolicyKit/1.0/policyconfig.dtd">
+<policyconfig>
+  <vendor>agentroot</vendor>
+
+  <!--
+    The action pkexec picks for /usr/local/lib/agentroot/ask (matched by the
+    exec.path + exec.argv1 annotations below).
+
+    WHY A CUSTOM ACTION EXISTS AT ALL:
+      pkexec inserts a "polkit.message" detail only for the default action
+      (org.freedesktop.policykit.exec), reading:
+
+        Authentication is needed to run `$(cmdline_short)' as the super user
+
+      where cmdline_short is the command line MIDDLE-ELIDED to 38 + " ... " +
+      37 characters (pkexec.c: `if (strlen(command_line) > 80)`). Anything the
+      agent says about *why* it needs root therefore falls out of the dialog.
+
+      With a custom action pkexec sets no polkit.message, so this <message> is
+      what the human sees, and $(command_line) expands to the FULL command line
+      (also supplied by pkexec as a detail) - no elision. Because the reason is
+      part of that command line, the reason appears in the password dialog.
+
+    $(command_line) is expanded from the details pkexec supplies; $(program),
+    $(user) and $(user.display) work the same way.
+  -->
+  <action id="org.freebuff.agentroot.ask">
+    <description>Run a command as root on behalf of an agent</description>
+    <!--
+      The message is the command line and NOTHING ELSE, because the command
+      line starts with the agent's reason: `agentroot ask` invokes
+      /w "<reason>" <command> and /w is a symlink to this action's exec.path.
+      No lead-in sentence, no flags - the first thing in the dialog is the
+      reason, in plain words.
+    -->
+    <message>$(command_line)</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+    <!-- No exec.argv1: argv[1] is the reason itself, which changes every time. -->
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/local/lib/agentroot/ask</annotate>
+  </action>
+</policyconfig>

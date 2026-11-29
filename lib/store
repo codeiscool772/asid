@@ -1,0 +1,64 @@
+#!/bin/bash
+# asid-store — root side. Writes one secret from stdin, plus its metadata.
+#
+# The value arrives on stdin, never in argv and never in the environment, so it
+# cannot land in the journal, the process table, or a polkit dialog's command
+# line. Called through the agentroot approval wrapper, which also logs the
+# reason and the argv (not the value).
+#
+#   usage: asid-store NAME VAR TARGET [DESC]      (value on stdin)
+set -u
+[ "$(id -u)" -eq 0 ] || { echo "asid-store: must run as root" >&2; exit 1; }
+
+STORE=/var/lib/asid
+SEC=$STORE/secrets
+META=$STORE/meta
+MAXLEN=65536
+
+die() { printf 'asid-store: %s\n' "$*" >&2; exit 1; }
+
+name=${1:-}; var=${2:-}; target=${3:-}; desc=${4:-}
+case $name in ''|*[!A-Za-z0-9._-]*) die "bad name: '$name'";; esac
+case $var in ''|[!A-Za-z_]*|*[!A-Za-z0-9_]*) die "bad variable name: '$var'";; esac
+case $target in /*) ;; *) die "target must be an absolute path: '$target'";; esac
+[ -f "$target" ] || die "no such file: $target"
+[ -d "$SEC" ] || die "store missing: $SEC"
+
+# Read the value. -c caps it so a runaway producer cannot fill the disk.
+value=$(head -c "$MAXLEN")
+value=${value%$'\n'}
+[ -n "$value" ] || die "refusing to store an empty value"
+case $value in
+  *$'\n'*) die "multiline values are not supported (a .env line cannot hold one)";;
+esac
+
+umask 077
+tmp=$(mktemp "$SEC/.$name.XXXXXX") || die "cannot create a temp file in $SEC"
+printf '%s' "$value" > "$tmp" || { rm -f "$tmp"; die "write failed"; }
+chmod 0600 "$tmp"
+chown 0:0 "$tmp"
+mv -f "$tmp" "$SEC/$name" || { rm -f "$tmp"; die "rename failed"; }
+
+python3 - "${META}/$name.json" "$name" "$var" "$target" "$desc" <<'PY' || die "metadata write failed"
+import json, os, sys, time
+path, name, var, target, desc = sys.argv[1:6]
+doc = {
+    "name": name,
+    "var": var,
+    "target": target,
+    "description": desc,
+    "updated": int(time.time()),
+    "updated_human": time.strftime("%Y-%m-%d %H:%M", time.localtime()),
+}
+tmp = path + ".tmp"
+with open(tmp, "w") as fh:
+    json.dump(doc, fh, indent=2)
+    fh.write("\n")
+os.chmod(tmp, 0o644)
+os.chown(tmp, 0, 0)
+os.replace(tmp, path)
+PY
+
+logger -t asid -p auth.notice "store name=$name var=$var target=$target len=${#value} uid=${PKEXEC_UID:-?}" 2>/dev/null || true
+printf 'asid: stored %s (%s in %s), %s bytes, mode 0600 root\n' \
+  "$name" "$var" "$target" "${#value}" >&2

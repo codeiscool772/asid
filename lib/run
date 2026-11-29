@@ -1,0 +1,71 @@
+#!/bin/bash
+# asid-run — root side. Delivers one secret into the process that needs it,
+# without the secret ever existing in a file anybody else can read.
+#
+#   1. render the registered variable into a staged copy (0600, owned by the
+#      target file's owner) inside a 0700 directory only root can enter
+#   2. unshare a private mount namespace and bind the staged copy over the
+#      target, so this process (and only this process) sees the real value
+#   3. drop to the target's owner and exec the caller's command
+#
+# Outside the namespace the file is still the stub: nothing to leak, nothing to
+# redact. See ~/Desktop/asid/README.md.
+#
+#   usage: asid-run NAME -- CMD [ARG]...
+set -u
+[ "$(id -u)" -eq 0 ] || { echo "asid-run: must run as root (use: asid use ...)" >&2; exit 1; }
+
+STORE=/var/lib/asid
+SEC=$STORE/secrets
+META=$STORE/meta
+
+die() { printf 'asid-run: %s\n' "$*" >&2; exit 1; }
+
+name=${1:-}; [ -n "$name" ] || die "usage: asid-run NAME -- CMD [ARG]..."
+shift
+[ "${1:-}" = "--" ] && shift
+[ $# -gt 0 ] || die "no command given"
+
+meta=$META/$name.json
+[ -r "$meta" ] || die "no such key: $name"
+[ -r "$SEC/$name" ] || die "stored value missing for $name"
+
+read -r var target < <(python3 - "$meta" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+print(d["var"], d["target"])
+PY
+) || die "cannot read metadata for $name"
+[ -n "${var:-}" ] && [ -n "${target:-}" ] || die "broken metadata for $name"
+[ -f "$target" ] || die "target file no longer exists: $target"
+command -v unshare >/dev/null 2>&1 || die "unshare missing (util-linux)"
+command -v setpriv >/dev/null 2>&1 || die "setpriv missing (util-linux)"
+
+value=$(cat "$SEC/$name") || die "cannot read the stored value"
+[ -n "$value" ] || die "stored value is empty"
+
+uid=$(stat -c %u -- "$target")
+gid=$(stat -c %g -- "$target")
+
+# The staging directory is the whole mechanism: 0700 root, so the only way to
+# the rendered file is to already be root, or to be handed it by the bind mount.
+stage=$(mktemp -d /run/asid.XXXXXXXXXX) || die "cannot stage in /run"
+chmod 0700 "$stage"
+trap 'rm -rf "$stage"' EXIT
+
+"${ASID_LIB:-/usr/local/lib/asid}/render.py" "$target" "$var" "$value" "$stage/rendered" \
+  || die "render failed"
+chown "$uid:$gid" "$stage/rendered" || die "chown failed"
+chmod 0600 "$stage/rendered"
+
+logger -t asid -p auth.notice "$(printf 'use name=%s var=%s target=%s uid=%s cmd=%s' \
+  "$name" "$var" "$target" "${PKEXEC_UID:-?}" "$*")" 2>/dev/null || true
+
+# Single-quoted script: nothing user-supplied is interpolated into it, and stdin
+# stays connected to the caller so interactive commands still work.
+SCRIPT='staged=$1; target=$2; ruid=$3; rgid=$4; shift 4
+mount --bind "$staged" "$target" || { echo "asid-run: bind mount failed" >&2; exit 70; }
+exec setpriv --reuid "$ruid" --regid "$rgid" --init-groups -- "$@"'
+
+unshare -m --propagation private /bin/bash -c "$SCRIPT" asid-run \
+  "$stage/rendered" "$target" "$uid" "$gid" "$@"

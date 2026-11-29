@@ -1,0 +1,310 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ASID — give an agent a key it can use, never one it can read</title>
+<meta name="description" content="ASID delivers API keys and root access to AI coding agents over an approval-gated channel: the file on disk is never the secret.">
+<style>
+  :root{
+    --bg:#0b0e14; --panel:#121722; --panel2:#0f1420; --line:#222c3d;
+    --fg:#dbe3f0; --dim:#8595ad; --dim2:#5d6b82;
+    --accent:#7ee2b8; --accent2:#f0b46b; --red:#ff7b72; --code:#9ecbff;
+    --mono:ui-monospace,SFMono-Regular,"SF Mono",Menlo,Consolas,"Liberation Mono",monospace;
+    --sans:system-ui,-apple-system,"Segoe UI",Roboto,Inter,"Helvetica Neue",Arial,sans-serif;
+  }
+  *{box-sizing:border-box}
+  html{scroll-behavior:smooth}
+  body{
+    margin:0;background:
+      radial-gradient(900px 500px at 12% -8%, rgba(126,226,184,.10), transparent 60%),
+      radial-gradient(800px 480px at 88% 0%, rgba(240,180,107,.07), transparent 55%),
+      var(--bg);
+    color:var(--fg);font:16px/1.65 var(--sans);
+    -webkit-font-smoothing:antialiased;
+  }
+  a{color:var(--accent);text-decoration:none}
+  a:hover{text-decoration:underline}
+  code,pre,kbd{font-family:var(--mono)}
+  .wrap{max-width:920px;margin:0 auto;padding:0 22px}
+  header{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:22px 0;border-bottom:1px solid var(--line)}
+  .brand{display:flex;align-items:center;gap:10px;font-weight:650;letter-spacing:.02em}
+  .brand svg{width:26px;height:26px;flex:0 0 auto}
+  .brand span small{display:block;font:400 11px/1.3 var(--mono);color:var(--dim2);letter-spacing:.06em}
+  nav{display:flex;gap:18px;font-size:14px}
+  nav a{color:var(--dim)}
+  nav a:hover{color:var(--fg);text-decoration:none}
+
+  .hero{padding:64px 0 24px}
+  .eyebrow{font:600 11px/1 var(--mono);letter-spacing:.18em;text-transform:uppercase;color:var(--accent);opacity:.85}
+  h1{font-size:clamp(30px,5.2vw,50px);line-height:1.12;letter-spacing:-.02em;margin:16px 0 18px;font-weight:680}
+  h1 em{font-style:normal;color:var(--accent);white-space:nowrap}
+  .lede{font-size:clamp(16px,1.9vw,19px);color:var(--dim);max-width:64ch;margin:0 0 28px}
+  .lede strong{color:var(--fg);font-weight:600}
+
+  .install{
+    display:flex;align-items:center;gap:12px;background:var(--panel);border:1px solid var(--line);
+    border-radius:10px;padding:12px 14px;font-family:var(--mono);font-size:14px;max-width:640px;
+  }
+  .install .prompt{color:var(--dim2);user-select:none}
+  .install code{color:var(--code);overflow:auto;white-space:nowrap;flex:1}
+  .install button{
+    flex:0 0 auto;background:transparent;border:1px solid var(--line);color:var(--dim);
+    border-radius:7px;padding:6px 10px;font:500 12px var(--mono);cursor:pointer;
+  }
+  .install button:hover{color:var(--fg);border-color:var(--dim2)}
+  .chips{display:flex;flex-wrap:wrap;gap:8px;margin:20px 0 0;padding:0;list-style:none}
+  .chips li{font:500 12px/1 var(--mono);color:var(--dim);border:1px solid var(--line);border-radius:999px;padding:7px 11px}
+  .chips li b{color:var(--accent);font-weight:600}
+
+  section{padding:56px 0;border-top:1px solid var(--line)}
+  h2{font-size:clamp(21px,3vw,28px);letter-spacing:-.01em;margin:0 0 8px;font-weight:650}
+  .sub{color:var(--dim);margin:0 0 28px;max-width:66ch}
+  h3{font-size:15px;margin:0 0 6px;letter-spacing:.01em}
+
+  .split{display:grid;grid-template-columns:1fr 1fr;gap:18px}
+  @media (max-width:760px){.split{grid-template-columns:1fr}}
+  .panel{background:var(--panel2);border:1px solid var(--line);border-radius:12px;overflow:hidden}
+  .panel .bar{display:flex;align-items:center;gap:8px;padding:10px 14px;border-bottom:1px solid var(--line);
+    font:500 12px var(--mono);color:var(--dim);background:var(--panel)}
+  .panel .bar .dot{width:8px;height:8px;border-radius:50%;background:var(--dim2)}
+  .panel .bar .dot.g{background:var(--accent)}
+  .panel .bar .dot.a{background:var(--accent2)}
+  .panel pre{margin:0;padding:16px;font-size:12.5px;line-height:1.7;overflow:auto;color:var(--fg)}
+  .cmt{color:var(--dim2)}
+  .red{color:var(--accent2)}
+  .val{color:var(--accent)}
+  .panel .note{padding:10px 14px;border-top:1px solid var(--line);color:var(--dim);font-size:13px;background:var(--panel)}
+
+  ol.steps{list-style:none;counter-reset:s;margin:0;padding:0;display:grid;gap:14px}
+  ol.steps li{counter-increment:s;display:grid;grid-template-columns:34px 1fr;gap:14px;align-items:start}
+  ol.steps li::before{
+    content:counter(s);grid-row:1/-1;width:26px;height:26px;border-radius:8px;
+    border:1px solid var(--line);background:var(--panel);color:var(--accent);
+    font:600 12px/24px var(--mono);text-align:center;margin-top:3px;
+  }
+  ol.steps p{margin:2px 0 0;color:var(--dim);font-size:15px}
+  ol.steps p strong{color:var(--fg);font-weight:600}
+  pre.snip{background:var(--panel2);border:1px solid var(--line);border-radius:10px;padding:14px 16px;
+    font-size:12.5px;line-height:1.7;overflow:auto;margin:10px 0 0;grid-column:2}
+
+  table{width:100%;border-collapse:collapse;font-size:14px}
+  th,td{text-align:left;padding:11px 12px;border-bottom:1px solid var(--line);vertical-align:top}
+  th{font:600 11px var(--mono);letter-spacing:.1em;text-transform:uppercase;color:var(--dim2)}
+  td code{color:var(--code);font-size:12.5px}
+  tr:last-child td{border-bottom:0}
+  .yes{color:var(--accent);font-weight:600}
+  .no{color:var(--red);font-weight:600}
+  .tblwrap{border:1px solid var(--line);border-radius:12px;overflow:hidden;background:var(--panel2)}
+
+  ul.limits{margin:0;padding:0;list-style:none;display:grid;gap:12px}
+  ul.limits li{padding-left:26px;position:relative;color:var(--dim);font-size:15px}
+  ul.limits li::before{content:"!";position:absolute;left:0;top:2px;width:17px;height:17px;border-radius:5px;
+    border:1px solid #4a3a2a;color:var(--accent2);font:700 11px/16px var(--mono);text-align:center}
+  ul.limits li b{color:var(--fg);font-weight:600}
+
+  footer{border-top:1px solid var(--line);padding:34px 0 60px;color:var(--dim2);font-size:13px}
+  footer .row{display:flex;justify-content:space-between;gap:16px;flex-wrap:wrap}
+  kbd{border:1px solid var(--line);border-bottom-width:2px;border-radius:5px;padding:1px 6px;font-size:12px;color:var(--dim)}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <header>
+    <div class="brand">
+      <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
+        <rect x="2.5" y="2.5" width="19" height="19" rx="5" stroke="#7ee2b8" stroke-width="1.4"/>
+        <path d="M7.5 12.2l3 3 6-6.4" stroke="#7ee2b8" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/>
+      </svg>
+      <span>ASID<small>agentic secure information delivery</small></span>
+    </div>
+    <nav>
+      <a href="#how">How it works</a>
+      <a href="#cli">Commands</a>
+      <a href="#limits">Limits</a>
+    </nav>
+  </header>
+
+  <div class="hero">
+    <p class="eyebrow">Linux · bash + polkit · no daemon</p>
+    <h1>Give an agent a key it can <em>use</em>,<br>never one it can <em>read</em>.</h1>
+    <p class="lede">
+      An AI coding agent needs your API key, and every word it reads is sent to a model provider.
+      ASID hands over the <strong>use</strong> of a secret without ever putting the secret where the
+      agent can look: the file on disk is a stub, and the real value is mounted into one approved
+      process, in a namespace of its own.
+    </p>
+    <div class="install">
+      <span class="prompt">$</span>
+      <code id="cmd">sudo ./install.sh</code>
+      <button id="copy" aria-label="Copy install command">copy</button>
+    </div>
+    <ul class="chips">
+      <li><b>no</b> keyring</li>
+      <li><b>no</b> daemon</li>
+      <li><b>no</b> setuid</li>
+      <li><b>no</b> stored password</li>
+      <li>one approval per use</li>
+    </ul>
+  </div>
+
+  <section id="trick">
+    <h2>The whole trick, in two panels</h2>
+    <p class="sub">
+      A filter that hides a secret on read only works while the reader goes through the filter — and
+      agents bring their own readers. So the file never holds the value in the first place.
+    </p>
+    <div class="split">
+      <div class="panel">
+        <div class="bar"><span class="dot"></span>cat .env — what the agent sees, always</div>
+<pre><span class="cmt"># &lt;REDACTED — OpenAI API key for billing. Reason: only the
+#  app needs it at runtime; reading or editing code never
+#  requires it. Ask with `asid why openai`.&gt;</span>
+OPENAI_API_KEY=
+</pre>
+        <div class="note">Copy it, grep it, diff it, pull it out of git history: same text.</div>
+      </div>
+      <div class="panel">
+        <div class="bar"><span class="dot g"></span>inside the approved process</div>
+<pre><span class="val">OPENAI_API_KEY=sk-live-9f3a7c2e…</span>
+<span class="cmt"># rendered at /run/asid-XXXX/rendered
+# owner: you · mode: 0600 · parent: 0700 root
+# bind-mounted over .env, this namespace only</span>
+</pre>
+        <div class="note">Dropped to your uid before your command starts. Gone when it exits.</div>
+      </div>
+    </div>
+  </section>
+
+  <section id="how">
+    <h2>How it works</h2>
+    <p class="sub">
+      The constraint that decides everything: <strong>if a process can open a file, redaction is
+      theatre.</strong> Agents here run as your uid, so the value has to live where your uid cannot go.
+    </p>
+    <ol class="steps">
+      <li>
+        <div>
+          <h3>The file on disk is the stub</h3>
+          <p>Empty value plus a plain-English <code>&lt;REDACTED — reason&gt;</code> comment. It is the
+          only version of that file that exists, so there is nothing to redact and nothing to leak.</p>
+        </div>
+      </li>
+      <li>
+        <div>
+          <h3>You paste the value once, into a hidden dialog</h3>
+          <p>It is piped straight to a root-only writer on stdin — never an argument, never an env var,
+          never stdout, never a chat message. The agent's terminal cannot see what zenity captured.</p>
+        </div>
+      </li>
+      <li>
+        <div>
+          <h3>Using it needs one approval, and it names the reason</h3>
+          <p>The polkit dialog opens with the agent's own two plain sentences, then the exact command.
+          The password is typed by the human into that dialog and never comes back to the caller.</p>
+        </div>
+      </li>
+      <li>
+        <div>
+          <h3>Root stages a copy, then a namespace does the hiding</h3>
+<pre class="snip">unshare -m --propagation private
+  mount --bind /run/asid-XXXX/rendered  .env      <span class="cmt"># this namespace only</span>
+  setpriv --reuid 1000 --regid 1000 --init-groups  python app.py</pre>
+          <p>Your uid at <code>0600</code> lets the app read it after privileges drop; the
+          <code>0700</code> parent is what makes it unreachable from every ordinary process. Both halves
+          are load-bearing.</p>
+        </div>
+      </li>
+    </ol>
+  </section>
+
+  <section id="why">
+    <h2>Why not a redacting filesystem?</h2>
+    <p class="sub">
+      Because the real path is still there. An agent with <code>open()</code> walks around any mount
+      that filters on read — and a long-running root daemon is a bigger privileged surface than the
+      problem deserves.
+    </p>
+    <div class="tblwrap">
+      <table>
+        <thead><tr><th>Mechanism</th><th>Where the real value lives</th><th>Verdict</th></tr></thead>
+        <tbody>
+          <tr>
+            <td>Stub file with a placeholder</td>
+            <td>root-only store</td>
+            <td class="yes">used — the file you read is never secret</td>
+          </tr>
+          <tr>
+            <td>Private mount-namespace overlay</td>
+            <td>staged in a 0700 root dir, bind-mounted into the approved process only</td>
+            <td class="yes">used — this is the blackbox</td>
+          </tr>
+          <tr>
+            <td>Redacting FUSE / on-read filter</td>
+            <td>the real file, still reachable by other paths</td>
+            <td class="no">rejected — bypassable, and needs a root daemon</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section id="cli">
+    <h2>The whole interface</h2>
+    <p class="sub">Six verbs. The agent only ever needs two of them, and neither one can show it a value.</p>
+    <div class="tblwrap">
+      <table>
+        <thead><tr><th>Command</th><th>What it does</th></tr></thead>
+        <tbody>
+          <tr><td><code>asid set NAME --var VAR --target PATH</code></td><td>Paste a value into a hidden dialog; written root-only at mode 0600.</td></tr>
+          <tr><td><code>asid ls</code></td><td>Stored keys: name, variable, target, last change. Never a value.</td></tr>
+          <tr><td><code>asid why NAME</code></td><td>The description an agent should quote when it asks you to unlock something.</td></tr>
+          <tr><td><code>asid use --why "…" NAME [-- CMD]</code></td><td>One approval: overlay the value, drop to your uid, exec the command.</td></tr>
+          <tr><td><code>asid rm NAME</code></td><td>Forget a value and its metadata.</td></tr>
+          <tr><td><code>asid check</code></td><td>Ten checks, no approval needed.</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section id="limits">
+    <h2>What this does not fix</h2>
+    <p class="sub">A security tool that oversells itself is worse than none. These are the real limits.</p>
+    <ul class="limits">
+      <li><b>A program that prints a secret hands it to the agent.</b> The process legitimately has the value. Scope and rotate keys; keep secrets away from chatty tools and debug dumps.</li>
+      <li><b>Anything that persists the value leaks it</b> — a cache, a log, a <code>.pyc</code>, a shell history. The overlay is read-only by convention, not by force.</li>
+      <li><b>Root reads everything.</b> If a session gets approval to dump the store, you see that exact command in the dialog and can refuse. The gate is the human.</li>
+      <li><b>A leaked key is still leaked.</b> ASID protects delivery, not the key's power. Use per-agent keys with spend limits and expiry.</li>
+      <li><b>Writable targets and cross-filesystem mounts are out of scope</b> for v0.1: the overlay is a read-only bind on the same filesystem.</li>
+    </ul>
+  </section>
+
+  <footer>
+    <div class="row">
+      <span>ASID v0.1 — shell + polkit, nothing resident.</span>
+      <span><kbd>asid check</kbd> · <kbd>agentroot check</kbd> prove the install</span>
+    </div>
+  </footer>
+
+</div>
+<script>
+  (function(){
+    var btn = document.getElementById('copy');
+    var cmd = document.getElementById('cmd');
+    if (!btn || !cmd) return;
+    btn.addEventListener('click', function(){
+      var text = cmd.textContent;
+      var done = function(){ btn.textContent = 'copied'; setTimeout(function(){ btn.textContent = 'copy'; }, 1400); };
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(text).then(done, function(){});
+      } else {
+        var r = document.createRange(); r.selectNodeContents(cmd);
+        var s = window.getSelection(); s.removeAllRanges(); s.addRange(r);
+        try { document.execCommand('copy'); done(); } catch (e) {}
+      }
+    });
+  })();
+</script>
+</body>
+</html>
